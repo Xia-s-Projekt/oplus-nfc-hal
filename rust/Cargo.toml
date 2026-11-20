@@ -1,0 +1,21 @@
+[package]
+name = "oplus-nfc"
+version = "1.0.0"
+edition = "2021"
+
+[lib]
+name = "oplus_nfc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nfc_service"
+path = "src/bin/nfc_service.rs"
+
+[[bin]]
+name = "nfcextns_service"
+path = "src/bin/nfcextns_service.rs"
+
+[profile.release]
+opt-level = 2
+debug = false
+strip = "symbols"

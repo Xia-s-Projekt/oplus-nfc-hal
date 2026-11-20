@@ -1,0 +1,4 @@
+service nfcExtnsService /vendor/bin/hw/vendor.oplus.hardware.nfcExtns-service
+    class hal
+    user  system
+    group nfc system

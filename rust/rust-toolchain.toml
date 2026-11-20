@@ -1,0 +1,5 @@
+# Pinned rustc toolchain for reproducible builds of the NFC HALs.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+targets = ["aarch64-linux-android"]

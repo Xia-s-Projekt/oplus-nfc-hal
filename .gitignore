@@ -1,0 +1,8 @@
+/rust/target/
+/build/
+*.orig
+*.bak
+*.rej
+*.zip
+*.pyc
+__pycache__/
