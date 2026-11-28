@@ -1,70 +1,96 @@
-// OPlus NFC Extensions HAL service entry point.
-//
-// Binary: vendor.oplus.hardware.nfcExtns-service
-// Interface: vendor.oplus.hardware.nfcExtns.INfcExtns/default
+//! vendor.oplus.hardware.nfcExtns-service — registers INfcExtns/default ONLY.
+//! Threadpool 1 and OPLUS_NFCEXTNS_INSTANCE match the OS15 source entry point.
 
-use std::ffi::CString;
-use std::os::raw::c_char;
+use std::sync::OnceLock;
 
-use oplus_nfc::nfc_extns::{on_create, on_destroy, on_transact, DESCRIPTOR, LOG_TAG};
-use oplus_nfc::wire::{
-    log, AIBinder_Class_define, AIBinder_new, ABinderProcess_joinThreadPool,
-    ABinderProcess_setThreadPoolMaxThreadCount, AServiceManager_addService, LOG_LEVEL_ERROR,
-    LOG_LEVEL_INFO,
+use oplus_nfc_modular::adapter::{
+    IPnscrAdapter, IPlatformProfileDetector, Method, NfcPlatformProfile, PnscrAdapter,
+    PnscrRequest, ProfileDetector,
+};
+use oplus_nfc_modular::contract::{EXTNS_DESCRIPTOR, EXTNS_INSTANCE_ENV, EXTNS_LOG_TAG};
+use oplus_nfc_modular::core::{self, INfcExtnsHandler, PnscrParcel};
+use oplus_nfc_modular::wire::{
+    log, AIBinder, AParcel, BinderStatus, TransactionCode, LOG_LEVEL_DEBUG, LOG_LEVEL_INFO,
+    STATUS_FAILED_TRANSACTION,
 };
 
-fn main() {
-    let rc = unsafe { ABinderProcess_setThreadPoolMaxThreadCount(1) };
-    if !rc {
-        log(
-            LOG_LEVEL_ERROR,
-            LOG_TAG,
-            "setThreadPoolMaxThreadCount(1) failed",
-        );
-    }
+static HANDLER: OnceLock<ExtnsHandler> = OnceLock::new();
 
-    let descriptor = CString::new(DESCRIPTOR).unwrap();
-    let class = unsafe {
-        AIBinder_Class_define(
-            descriptor.as_ptr() as *const c_char,
-            on_create,
-            on_destroy,
-            on_transact,
-        )
-    };
-    if class.is_null() {
-        log(LOG_LEVEL_ERROR, LOG_TAG, "AIBinder_Class_define failed");
-        std::process::exit(1);
-    }
+struct ExtnsHandler {
+    profile: NfcPlatformProfile,
+    pnscr: PnscrAdapter,
+}
 
-    let binder = unsafe { AIBinder_new(class, std::ptr::null_mut()) };
-    if binder.is_null() {
-        log(LOG_LEVEL_ERROR, LOG_TAG, "AIBinder_new failed");
-        std::process::exit(1);
-    }
-
-    let suffix = std::env::var("OPLUS_NFCEXTNS_INSTANCE").unwrap_or_default();
-    let name = format!(
-        "{}/{}",
-        DESCRIPTOR,
-        if suffix.is_empty() {
-            "default"
-        } else {
-            &suffix
+impl ExtnsHandler {
+    fn run(&self, method: Method) -> PnscrParcel {
+        let result = self
+            .pnscr
+            .execute(&self.profile, &PnscrRequest { method });
+        PnscrParcel {
+            data: result.data,
+            status: result.status,
         }
-    );
-    let instance = CString::new(name.clone()).unwrap();
+    }
+}
 
-    let status = unsafe { AServiceManager_addService(binder, instance.as_ptr() as *const c_char) };
-    if status != 0 {
-        log(
-            LOG_LEVEL_ERROR,
-            LOG_TAG,
-            &format!("addService({}) -> status {}", name, status),
-        );
+impl INfcExtnsHandler for ExtnsHandler {
+    fn current(&self) -> PnscrParcel {
+        self.run(Method::Current)
+    }
+    fn freq(&self) -> PnscrParcel {
+        self.run(Method::Freq)
+    }
+    fn ese3(&self) -> PnscrParcel {
+        self.run(Method::Ese3)
+    }
+    fn spc(&self) -> PnscrParcel {
+        self.run(Method::Spc)
+    }
+}
+
+unsafe extern "C" fn on_transact(
+    _binder: *mut AIBinder,
+    code: TransactionCode,
+    _in_parcel: *const AParcel,
+    out_parcel: *mut AParcel,
+) -> BinderStatus {
+    match HANDLER.get() {
+        Some(h) => core::on_extns_transact(h, code, out_parcel),
+        None => STATUS_FAILED_TRANSACTION,
+    }
+}
+
+fn main() {
+    let profile = ProfileDetector.detect();
+    log(
+        LOG_LEVEL_DEBUG,
+        EXTNS_LOG_TAG,
+        &format!(
+            "profile={:?} tms_node={} nxp_capable={}",
+            profile.generation,
+            profile.tms_node_present,
+            PnscrAdapter.is_nxp_capable(&profile)
+        ),
+    );
+
+    if HANDLER.set(ExtnsHandler {
+        profile,
+        pnscr: PnscrAdapter,
+    }).is_err() {
+        log(LOG_LEVEL_INFO, EXTNS_LOG_TAG, "handler already installed");
         std::process::exit(1);
     }
-    log(LOG_LEVEL_INFO, LOG_TAG, &format!("registered {}", name));
 
-    unsafe { ABinderProcess_joinThreadPool() };
+    if core::register_service(
+        EXTNS_DESCRIPTOR,
+        EXTNS_LOG_TAG,
+        EXTNS_INSTANCE_ENV,
+        1,
+        on_transact,
+    )
+    .is_err()
+    {
+        std::process::exit(1);
+    }
+    core::join_thread_pool();
 }

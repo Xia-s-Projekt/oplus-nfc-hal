@@ -1,4 +1,6 @@
-// Raw FFI to libbinder_ndk, liblog, bionic libc property/system API, and libdl.
+//! Raw FFI to libbinder_ndk, liblog, bionic libc and libdl.
+//! Mirrors the OS15 source `mybin/OplusNfc/rust/src/wire.rs`, plus
+//! `__system_property_get` needed by adapter A0/A2.
 
 #![allow(dead_code, non_snake_case, non_camel_case_types)]
 
@@ -29,8 +31,8 @@ pub const STATUS_OK: BinderStatus = 0;
 pub const STATUS_UNKNOWN_TRANSACTION: BinderStatus = -74;
 pub const STATUS_FAILED_TRANSACTION: BinderStatus = -129;
 
-pub const TRANSACTION_GET_INTERFACE_VERSION: TransactionCode = 16777215;
-pub const TRANSACTION_GET_INTERFACE_HASH: TransactionCode = 16777214;
+pub const TRANSACTION_GET_INTERFACE_VERSION: TransactionCode = 0xFFFFFF;
+pub const TRANSACTION_GET_INTERFACE_HASH: TransactionCode = 0xFFFFFE;
 
 pub const LOG_LEVEL_DEBUG: c_int = 3;
 pub const LOG_LEVEL_INFO: c_int = 4;
@@ -48,6 +50,8 @@ pub type OnTransact = unsafe extern "C" fn(
 pub const O_RDWR: c_int = 2;
 pub const RTLD_NOW: c_int = 2;
 pub const RTLD_LOCAL: c_int = 0;
+// bionic: RTLD_DEFAULT == (void*)0, so dlsym(NULL, sym) searches global scope.
+pub const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
 
 extern "C" {
     // android/binder_ibinder.h
@@ -78,7 +82,6 @@ extern "C" {
         length: i32,
     ) -> BinderStatus;
     pub fn AParcel_writeInt32(parcel: *mut AParcel, value: i32) -> BinderStatus;
-    pub fn AParcel_readInt32(parcel: *const AParcel, value: *mut i32) -> BinderStatus;
     pub fn AParcel_writeString(
         parcel: *mut AParcel,
         string: *const c_char,
@@ -96,7 +99,7 @@ extern "C" {
     pub fn __android_log_print(prio: c_int, tag: *const c_char, fmt: *const c_char, ...) -> c_int;
 
     // bionic libc
-    pub fn __system_property_set(name: *const c_char, value: *const c_char) -> c_int;
+    pub fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int;
     pub fn open(pathname: *const c_char, flags: c_int, ...) -> c_int;
     pub fn close(fd: c_int) -> c_int;
     pub fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
@@ -113,34 +116,49 @@ pub fn get_errno() -> c_int {
 }
 
 pub fn log(level: c_int, tag: &str, msg: &str) {
-    let tag = match CString::new(tag) {
-        Ok(t) => t,
-        Err(_) => return,
+    let (tag, msg) = match (CString::new(tag), CString::new(msg)) {
+        (Ok(t), Ok(m)) => (t, m),
+        _ => return,
     };
-    let fmt = CString::new("%s").unwrap();
-    let msg = match CString::new(msg) {
-        Ok(m) => m,
-        Err(_) => return,
-    };
+    let fmt = CString::new("%s").expect("static fmt has no NUL");
     unsafe {
         __android_log_print(level, tag.as_ptr(), fmt.as_ptr(), msg.as_ptr());
     }
 }
 
-pub fn set_property(name: &str, value: &str) -> bool {
+/// Bionic property read. Returns empty string when unset or NUL-bearing input.
+pub fn get_prop(name: &str) -> String {
     let name_c = match CString::new(name) {
         Ok(s) => s,
-        Err(_) => return false,
+        Err(_) => return String::new(),
     };
-    let value_c = match CString::new(value) {
-        Ok(s) => s,
-        Err(_) => return false,
+    let mut buf = [0u8; 92]; // PROP_VALUE_MAX = 92
+    let n = unsafe { __system_property_get(name_c.as_ptr(), buf.as_mut_ptr() as *mut c_char) };
+    if n <= 0 {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf[..n as usize]).into_owned()
+}
+
+pub fn set_property(name: &str, value: &str) -> bool {
+    // Declared here for parity with the OS15 source; not linked on the device
+    // build unless the caller actually uses it (see set_property extern below).
+    let (name_c, value_c) = match (CString::new(name), CString::new(value)) {
+        (Ok(n), Ok(v)) => (n, v),
+        _ => return false,
     };
     unsafe { __system_property_set(name_c.as_ptr(), value_c.as_ptr()) == 0 }
 }
 
+extern "C" {
+    fn __system_property_set(name: *const c_char, value: *const c_char) -> c_int;
+}
+
 pub unsafe fn write_status_ok(parcel: *mut AParcel) -> BinderStatus {
     let status = AStatus_newOk();
+    if status.is_null() {
+        return STATUS_FAILED_TRANSACTION;
+    }
     let res = AParcel_writeStatusHeader(parcel, status);
     AStatus_delete(status);
     res

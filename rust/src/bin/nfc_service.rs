@@ -1,85 +1,106 @@
-// OPlus NFC AIDL HAL service entry point.
-//
-// Binary: vendor.oplus.hardware.nfc_aidl-service
-// Interface: vendor.oplus.hardware.nfc.IOplusNfc/default
+//! vendor.oplus.hardware.nfc_aidl-service — registers IOplusNfc/default ONLY.
+//! Threadpool 0 and OPLUS_NFC_INSTANCE match the OS15 source entry point.
 
-use std::ffi::CString;
-use std::os::raw::c_char;
+use std::sync::OnceLock;
 
-use oplus_nfc::nfc::{on_create, on_destroy, on_transact, DESCRIPTOR, LOG_TAG};
-use oplus_nfc::wire::{
-    log, set_property, AIBinder_Class_define, AIBinder_new, ABinderProcess_joinThreadPool,
-    ABinderProcess_setThreadPoolMaxThreadCount, AServiceManager_addService, LOG_LEVEL_ERROR,
-    LOG_LEVEL_INFO,
+use oplus_nfc_modular::adapter::{
+    ChipsetAdapter, ConfigAdapter, IChipsetAdapter, IConfigAdapter, IPackagingAdapter,
+    IPlatformProfileDetector, NfcPlatformProfile, PackagingAdapter, ProfileDetector,
+};
+use oplus_nfc_modular::contract::{
+    NFC_DESCRIPTOR, NFC_INSTANCE_ENV, NFC_LOG_TAG,
+};
+use oplus_nfc_modular::core::{
+    self, ChipResult, InitResult, IOplusNfcHandler,
+};
+use oplus_nfc_modular::wire::{
+    log, AIBinder, AParcel, BinderStatus, TransactionCode, LOG_LEVEL_DEBUG, LOG_LEVEL_INFO,
+    STATUS_FAILED_TRANSACTION,
 };
 
-fn main() {
-    let rc = unsafe { ABinderProcess_setThreadPoolMaxThreadCount(0) };
-    if !rc {
-        log(
-            LOG_LEVEL_ERROR,
-            LOG_TAG,
-            "setThreadPoolMaxThreadCount(0) failed",
-        );
-    }
+static HANDLER: OnceLock<NfcHandler> = OnceLock::new();
 
-    let descriptor = CString::new(DESCRIPTOR).unwrap();
-    let class = unsafe {
-        AIBinder_Class_define(
-            descriptor.as_ptr() as *const c_char,
-            on_create,
-            on_destroy,
-            on_transact,
-        )
-    };
-    if class.is_null() {
-        log(LOG_LEVEL_ERROR, LOG_TAG, "AIBinder_Class_define failed");
-        std::process::exit(1);
-    }
+struct NfcHandler {
+    profile: NfcPlatformProfile,
+    chip: ChipsetAdapter,
+    config_summary: String,
+}
 
-    let binder = unsafe { AIBinder_new(class, std::ptr::null_mut()) };
-    if binder.is_null() {
-        log(LOG_LEVEL_ERROR, LOG_TAG, "AIBinder_new failed");
-        std::process::exit(1);
-    }
-
-    let suffix = std::env::var("OPLUS_NFC_INSTANCE").unwrap_or_default();
-    let name = format!(
-        "{}/{}",
-        DESCRIPTOR,
-        if suffix.is_empty() {
-            "default"
-        } else {
-            &suffix
+impl IOplusNfcHandler for NfcHandler {
+    fn get_chip_version(&self) -> ChipResult {
+        ChipResult {
+            chip: self.chip.detect(&self.profile).id,
         }
-    );
-    let instance = CString::new(name.clone()).unwrap();
-
-    let status = unsafe { AServiceManager_addService(binder, instance.as_ptr() as *const c_char) };
-    if status != 0 {
-        log(
-            LOG_LEVEL_ERROR,
-            LOG_TAG,
-            &format!("addService({}) -> status {}", name, status),
-        );
-        std::process::exit(1);
     }
-    log(LOG_LEVEL_INFO, LOG_TAG, &format!("registered {}", name));
 
-    unsafe { ABinderProcess_joinThreadPool() };
+    fn initialize(&self) -> InitResult {
+        log(
+            LOG_LEVEL_DEBUG,
+            NFC_LOG_TAG,
+            &format!("initialize: {}", self.config_summary),
+        );
+        InitResult { status: 0 }
+    }
+}
+
+unsafe extern "C" fn on_transact(
+    _binder: *mut AIBinder,
+    code: TransactionCode,
+    _in_parcel: *const AParcel,
+    out_parcel: *mut AParcel,
+) -> BinderStatus {
+    match HANDLER.get() {
+        Some(h) => core::on_nfc_transact(h, code, out_parcel),
+        None => STATUS_FAILED_TRANSACTION,
+    }
+}
+
+fn main() {
+    let profile = ProfileDetector.detect();
+    let chip = ChipsetAdapter;
+    let config = ConfigAdapter;
+
+    let identity = config.read_project_identity();
+    let selection = config.select(&profile, &identity);
+    let detection = chip.detect(&profile);
+    let paths = PackagingAdapter.paths(&profile);
 
     log(
-        LOG_LEVEL_INFO,
-        LOG_TAG,
-        &format!("Error while registering oplusnfc vendor service: {}", status),
+        LOG_LEVEL_DEBUG,
+        NFC_LOG_TAG,
+        &format!(
+            "profile={:?} chip={} ({}/{}) config={:?} fw={:?} rc_path={}",
+            profile.generation,
+            detection.id,
+            detection.source,
+            detection.name,
+            selection.config_path,
+            selection.firmware_target,
+            paths.nfc_service
+        ),
     );
-    if set_property("vendor.nfc_se.config_ready", "true") {
-        log(LOG_LEVEL_INFO, LOG_TAG, "nfc config is ready!");
+    let config_summary = if selection.config_path.is_empty() {
+        selection.fallback_reason.clone()
     } else {
-        log(
-            LOG_LEVEL_ERROR,
-            LOG_TAG,
-            "set vendor.nfc_se.config_ready failure",
-        );
+        selection.config_path.clone()
+    };
+
+    if HANDLER
+        .set(NfcHandler {
+            profile,
+            chip,
+            config_summary,
+        })
+        .is_err()
+    {
+        log(LOG_LEVEL_INFO, NFC_LOG_TAG, "handler already installed");
+        std::process::exit(1);
     }
+
+    if core::register_service(NFC_DESCRIPTOR, NFC_LOG_TAG, NFC_INSTANCE_ENV, 0, on_transact).is_err()
+    {
+        std::process::exit(1);
+    }
+    core::set_config_ready(selection.ready);
+    core::join_thread_pool();
 }

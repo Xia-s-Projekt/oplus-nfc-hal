@@ -1,10 +1,10 @@
 [package]
-name = "oplus-nfc"
+name = "oplus-nfc-modular"
 version = "1.0.0"
 edition = "2021"
 
 [lib]
-name = "oplus_nfc"
+name = "oplus_nfc_modular"
 path = "src/lib.rs"
 
 [[bin]]

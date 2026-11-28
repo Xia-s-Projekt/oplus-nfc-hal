@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "oplus-nfc"
+name = "oplus-nfc-modular"
 version = "1.0.0"
