@@ -115,7 +115,28 @@ pub fn get_errno() -> c_int {
     unsafe { *__errno() }
 }
 
+/// The one central debug property shared by all Rianixia HALs. The vendor
+/// alias takes precedence when set; the canonical property is the fallback.
+/// "1" / "true" enable, everything else disables.
+pub const DEBUG_PROP_VENDOR: &str = "persist.vendor.rianixia.debug";
+pub const DEBUG_PROP_SYSTEM: &str = "persist.sys.rianixia.debug";
+
+pub fn debug_enabled() -> bool {
+    for key in [DEBUG_PROP_VENDOR, DEBUG_PROP_SYSTEM] {
+        let value = get_prop(key);
+        if !value.is_empty() {
+            return value == "1" || value.eq_ignore_ascii_case("true");
+        }
+    }
+    false
+}
+
 pub fn log(level: c_int, tag: &str, msg: &str) {
+    // DEBUG/INFO are verbose and gated. WARN/ERROR from genuine failures
+    // pass through unchanged.
+    if level <= LOG_LEVEL_INFO && !debug_enabled() {
+        return;
+    }
     let (tag, msg) = match (CString::new(tag), CString::new(msg)) {
         (Ok(t), Ok(m)) => (t, m),
         _ => return,

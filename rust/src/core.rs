@@ -43,7 +43,12 @@ pub trait INfcExtnsHandler: Send + Sync {
 }
 
 /// Instance suffix override retained from OS15; empty -> "default".
+/// Diagnostic-only: production always uses "default" unless the central
+/// Rianixia debug prop is enabled.
 pub fn instance_name(env_var: &str) -> String {
+    if !crate::wire::debug_enabled() {
+        return "default".to_string();
+    }
     let suffix = std::env::var(env_var).unwrap_or_default();
     if suffix.is_empty() {
         "default".to_string()
