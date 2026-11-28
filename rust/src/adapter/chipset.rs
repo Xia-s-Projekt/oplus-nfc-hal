@@ -34,8 +34,12 @@ pub const CHIP_NONE: ChipId = 17;
 pub const CHIP_SN220F: ChipId = 18;
 pub const CHIP_SN220P: ChipId = 19;
 pub const CHIP_SN220U: ChipId = 20;
-pub const CHIP_PN560DZ: ChipId = -1; // [U] OS16-only, placeholder
-pub const CHIP_TMS31F: ChipId = -2;  // [U] OS16-only, placeholder
+// OS16-only entries recovered without wire evidence. On the X6739 target the
+// only NFC driver node is /dev/st21nfc; /dev/tms_nfc and /dev/nq-nci are absent,
+// so neither placeholder is reachable here. They stay as unsupported values
+// rather than being assigned a guessed positive chip id.
+pub const CHIP_PN560DZ: ChipId = -1; // [U] OS16-only, unsupported on target
+pub const CHIP_TMS31F: ChipId = -2;  // [U] OS16-only, unsupported on target
 pub const CHIP_UNKNOWN: ChipId = -3; // skeleton sentinel; OS15 source returned -1
 
 pub struct ChipDetection {
@@ -237,3 +241,21 @@ impl IChipsetAdapter for ChipsetAdapter {
 // Keep the binder FFI types referenced so the module's ABI surface is explicit.
 #[allow(dead_code)]
 type _UnusedBinderFfi = (AIBinder, AParcel, BinderStatus);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_os16_chip_ids_are_not_positive_ids() {
+        assert!(CHIP_PN560DZ < 0);
+        assert!(CHIP_TMS31F < 0);
+        assert_eq!(name_to_chip("pn560dz"), CHIP_PN560DZ);
+        assert_eq!(name_to_chip("tms31f"), CHIP_TMS31F);
+    }
+
+    #[test]
+    fn target_st21nfc_name_has_no_guessed_chip_id() {
+        assert_eq!(name_to_chip("st21nfc"), CHIP_UNKNOWN);
+    }
+}
